@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Sitting Posture Detection</title>
+<style>
+  :root { --bg:#f4f7f6; --card:#fff; --text:#1f2d2b; --muted:#5f6f6c; --accent:#1f7a68; --good:#2e9e6b; --warn:#e0a21b; --bad:#d14b4b; --line:#dfe7e4; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14201e; --card:#1d2d2a; --text:#e8f1ee; --muted:#9fb3ae; --line:#2e423e; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:28px 16px 8px; text-align:center; }
+  h1 { margin:0 0 6px; font-size:1.7rem; }
+  header p { margin:0 auto; max-width:620px; color:var(--muted); }
+  main { max-width:900px; margin:0 auto; padding:16px; display:grid; gap:16px; grid-template-columns:1fr; }
+  @media (min-width:800px){ main { grid-template-columns:1fr 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .card h2 { margin:0 0 12px; font-size:1.1rem; }
+  .view { width:100%; aspect-ratio:1/1; max-width:400px; margin:0 auto 12px; background:#0002; border-radius:10px; overflow:hidden; display:flex; align-items:center; justify-content:center; color:var(--muted); text-align:center; }
+  .view canvas, .view img { width:100%; height:100%; object-fit:cover; display:block; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
+  button, label.btn { background:var(--accent); color:#fff; border:0; border-radius:10px; padding:10px 16px; font-size:1rem; cursor:pointer; }
+  button.secondary, label.btn { background:transparent; color:var(--accent); border:1.5px solid var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  input[type=file] { display:none; }
+  .bar { margin:10px 0; }
+  .bar .top { display:flex; justify-content:space-between; font-size:.95rem; margin-bottom:4px; }
+  .track { height:12px; background:var(--line); border-radius:6px; overflow:hidden; }
+  .fill { height:100%; width:0; background:var(--accent); transition:width .15s; }
+  #result { font-size:1.3rem; font-weight:700; margin-bottom:6px; }
+  #tip { color:var(--muted); min-height:3em; }
+  .status { text-align:center; color:var(--muted); font-size:.9rem; margin-top:8px; }
+  footer { text-align:center; color:var(--muted); font-size:.85rem; padding:16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI Sitting Posture Detection</h1>
+  <p>Sit sideways to your camera (or upload a side-view photo) and the AI model will tell you whether your sitting posture is correct, slouched, or head-forward.</p>
+</header>
+
+<main>
+  <section class="card">
+    <h2>1. Show your posture</h2>
+    <div class="view" id="view">Camera or photo will appear here</div>
+    <div class="row">
+      <button id="camBtn">Start camera</button>
+      <button id="stopBtn" class="secondary" disabled>Stop camera</button>
+      <label class="btn" for="file">Upload photo</label>
+      <input type="file" id="file" accept="image/*">
+    </div>
+    <div class="status" id="status">Loading AI model…</div>
+  </section>
+
+  <section class="card">
+    <h2>2. Result</h2>
+    <div id="result">Waiting…</div>
+    <div id="tip">The prediction will appear here.</div>
+    <div id="bars"></div>
+  </section>
+</main>
+
+<footer>
+  Built with Google Teachable Machine and TensorFlow.js. Model trained on my own photos for a Physiotherapy &amp; Rehabilitation project. No login required; images are processed in your browser and are not uploaded.
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+<script>
+const MODEL_URL = "https://teachablemachine.withgoogle.com/models/8HqGfKMS6/";
+
+const tips = {
+  correct: "Great! Ears, shoulders and hips are aligned, and your back is supported. Keep knees and hips near 90°.",
+  slouch: "Your upper back is rounded. Sit back in the chair, support your lower back and lift your chest.",
+  forward: "Your head is moving ahead of your shoulders. Tuck your chin slightly and bring your ears over your shoulders."
+};
+
+let model, webcam, running = false, rafId;
+const $ = id => document.getElementById(id);
+
+function tipFor(label) {
+  const l = label.toLowerCase();
+  if (l.includes("correct")) return [tips.correct, "var(--good)"];
+  if (l.includes("slouch")) return [tips.slouch, "var(--warn)"];
+  if (l.includes("forward")) return [tips.forward, "var(--bad)"];
+  return ["", "var(--text)"];
+}
+
+function render(predictions) {
+  const bars = $("bars");
+  if (!bars.children.length) {
+    predictions.forEach((p, i) => {
+      const d = document.createElement("div");
+      d.className = "bar";
+      d.innerHTML = '<div class="top"><span></span><span></span></div><div class="track"><div class="fill"></div></div>';
+      bars.appendChild(d);
+    });
+  }
+  let best = predictions[0];
+  predictions.forEach((p, i) => {
+    if (p.probability > best.probability) best = p;
+    const el = bars.children[i];
+    el.querySelectorAll("span")[0].textContent = p.className;
+    el.querySelectorAll("span")[1].textContent = (p.probability * 100).toFixed(0) + "%";
+    el.querySelector(".fill").style.width = (p.probability * 100) + "%";
+  });
+  const [tip, color] = tipFor(best.className);
+  $("result").textContent = best.className + " (" + (best.probability * 100).toFixed(0) + "%)";
+  $("result").style.color = color;
+  $("tip").textContent = tip;
+}
+
+async function loadModel() {
+  try {
+    model = await tmImage.load(MODEL_URL + "model.json", MODEL_URL + "metadata.json");
+    $("status").textContent = "Model ready. Start the camera or upload a photo.";
+  } catch (e) {
+    $("status").textContent = "Could not load the model. Check your internet connection and reload.";
+    console.error(e);
+  }
+}
+
+async function loop() {
+  if (!running) return;
+  webcam.update();
+  render(await model.predict(webcam.canvas));
+  rafId = requestAnimationFrame(loop);
+}
+
+$("camBtn").onclick = async () => {
+  if (!model) { $("status").textContent = "Model is still loading…"; return; }
+  try {
+    $("camBtn").disabled = true;
+    webcam = new tmImage.Webcam(400, 400, true);
+    await webcam.setup();
+    await webcam.play();
+    $("view").innerHTML = "";
+    $("view").appendChild(webcam.canvas);
+    running = true;
+    $("stopBtn").disabled = false;
+    $("status").textContent = "Camera running. Sit sideways so your head, shoulders and hips are visible.";
+    loop();
+  } catch (e) {
+    $("camBtn").disabled = false;
+    $("status").textContent = "Camera not available. Allow camera permission, or upload a photo instead.";
+    console.error(e);
+  }
+};
+
+$("stopBtn").onclick = () => {
+  running = false;
+  cancelAnimationFrame(rafId);
+  if (webcam) webcam.stop();
+  $("stopBtn").disabled = true;
+  $("camBtn").disabled = false;
+  $("status").textContent = "Camera stopped.";
+};
+
+$("file").onchange = e => {
+  const f = e.target.files[0];
+  if (!f || !model) return;
+  if (running) $("stopBtn").click();
+  const img = new Image();
+  img.onload = async () => {
+    $("view").innerHTML = "";
+    $("view").appendChild(img);
+    render(await model.predict(img));
+    $("status").textContent = "Prediction from uploaded photo.";
+  };
+  img.src = URL.createObjectURL(f);
+};
+
+loadModel();
+</script>
+</body>
+</html>
